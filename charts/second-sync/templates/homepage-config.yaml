@@ -51,6 +51,8 @@ data:
             description: Media Server
             widget:
               type: jellyfin
+              # Widget API v2 (no /emby routes, Authorization header): required for Jellyfin 12.
+              version: 2
               url: http://jellyfin:8096
               key: 2727b02a3f414e0b95b9401cbaaa5c02
         - Sonarr:

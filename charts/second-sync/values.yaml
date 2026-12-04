@@ -42,10 +42,12 @@ images:
   # port 5055 and API key). Pinned on purpose: overseerr-auth-patch.yaml replaces two compiled files
   # of this exact build, so re-check that patch against the new build before bumping this tag.
   seerr: ghcr.io/seerr-team/seerr:v3.5.2
-  # 10.11.11 (2026-06-06) is the last 10.11 release; it carries the 10.11.10 security fixes
-  # (GHSA-wwwm-px48-fpvq, high) and is the minimum for Intro Skipper 1.10.11.21+. Moving to
-  # Jellyfin 12 is a major upgrade: the 10.11 plugins below would have to move to their 12.x lines.
-  jellyfin: jellyfin/jellyfin:10.11.11
+  # Jellyfin 12.4 (2026-10-26), pinned to the immutable build tag (digest sha256:fea863d0...).
+  # Upgraded from 10.11.11 on 2026-12-04; the 10.11 -> 12 database migration is one-way, so
+  # rolling back means restoring the /config backup taken before the upgrade, not just this tag.
+  # 12.x rejects the legacy X-Emby-Token / api_key auth: anything that calls the Jellyfin API
+  # must send `Authorization: MediaBrowser Token="<key>"` (linker.sh, homepage widget v2).
+  jellyfin: jellyfin/jellyfin:12.4.20261026-211555
   alpine: alpine:3.20
   flaresolverr: ghcr.io/flaresolverr/flaresolverr:latest
   arm: automaticrippingmachine/automatic-ripping-machine:latest
@@ -58,8 +60,10 @@ images:
 # sha256 together (sha256 of the release zip; the plugin manifest only publishes an MD5), and keep
 # targetAbi <= the Jellyfin version above.
 jellyfinPlugins:
+  # 12.x line for Jellyfin 12.4. On first start it imports the 10.11 plugin's results from
+  # /config/data/introskipper/introskipper.db (read-only) into introskipper-v2.db.
   introSkipper:
-    version: "1.10.11.24"
-    targetAbi: "10.11.11.0"
-    url: https://github.com/intro-skipper/intro-skipper/releases/download/10.11/v1.10.11.24/intro-skipper-v1.10.11.24.zip
-    sha256: 719c7131455bb12461ed88cdbdec8bca02fd2ae406e7c4cbf0e18e458d8d5755
+    version: "12.0.8.0"
+    targetAbi: "12.4.0.0"
+    url: https://github.com/intro-skipper/intro-skipper/releases/download/12.0/v12.0.8.0/intro-skipper-v12.0.8.0.zip
+    sha256: a898f2e451a5421e02d09efb9c11d7fe3226ea122605260a3c57811ce01963ff

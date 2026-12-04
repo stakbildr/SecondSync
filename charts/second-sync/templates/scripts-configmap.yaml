@@ -30,7 +30,7 @@ data:
     J_USER_ID="786cd6673e584a9f8518f53bb3e1dbd3"
     J_SERVER_ID="bb35b794e5994117a87422299c26dcf2"
     for i in 1 2 3 4 5 6; do
-      U=$(curl -s -m 5 -H "X-Emby-Token: $J_TOKEN" http://jellyfin:8096/Users | jq -r '([.[] | select(.Name == "root")] + [.[] | select(.Policy.IsAdministrator)])[0].Id // empty' 2>/dev/null)
+      U=$(curl -s -m 5 -H "Authorization: MediaBrowser Token=\"$J_TOKEN\"" http://jellyfin:8096/Users | jq -r '([.[] | select(.Name == "root")] + [.[] | select(.Policy.IsAdministrator)])[0].Id // empty' 2>/dev/null)
       S=$(curl -s -m 5 http://jellyfin:8096/System/Info/Public | jq -r '.Id // empty' 2>/dev/null)
       if [ -n "$U" ] && [ -n "$S" ]; then J_USER_ID="$U"; J_SERVER_ID="$S"; break; fi
       echo "Jellyfin not answering yet ($i/6)..."
@@ -251,17 +251,22 @@ data:
         sqlite3 /jellyfin-config/data/jellyfin.db "INSERT OR IGNORE INTO ApiKeys (DateCreated, DateLastActivity, Name, AccessToken) VALUES ('2026-05-02 00:00:00', '2026-05-02 00:00:00', 'SecondSync-Auto', '$J_TOKEN');"
       fi
 
-      # Use internal service for language settings
-      USERS=$(curl -s -H "X-Emby-Token: $J_TOKEN" http://jellyfin:8096/Users)
+      # Language defaults for every Jellyfin user: English audio and subtitle language, subtitles
+      # off (SubtitleMode "None"). Jellyfin 12 rejects the legacy X-Emby-Token header, so use the
+      # standard Authorization header (also accepted by 10.11). Before 2026-12-04 this block never
+      # ran: GET /Users/<id>/Configuration doesn't exist (405) and "NoSubtitles" isn't a valid
+      # SubtitleMode. The settings live in GET /Users/<id> -> .Configuration.
+      JF_AUTH="Authorization: MediaBrowser Token=\"$J_TOKEN\""
+      USERS=$(curl -s -H "$JF_AUTH" http://jellyfin:8096/Users)
       if [ ! -z "$USERS" ] && echo "$USERS" | grep -q "Id"; then
         for USER_ID in $(echo "$USERS" | jq -r '.[].Id'); do
-          CURRENT_CONF=$(curl -s -H "X-Emby-Token: $J_TOKEN" "http://jellyfin:8096/Users/$USER_ID/Configuration")
-          if [ ! -z "$CURRENT_CONF" ] && [ "$CURRENT_CONF" != "null" ]; then
-            if [ "$(echo "$CURRENT_CONF" | jq -r '.AudioLanguagePreference')" != "eng" ] || [ "$(echo "$CURRENT_CONF" | jq -r '.SubtitleLanguagePreference')" != "eng" ] || [ "$(echo "$CURRENT_CONF" | jq -r '.SubtitleMode')" != "NoSubtitles" ]; then
-              echo "Setting English/NoSubtitles defaults for Jellyfin user $USER_ID..."
-              UPDATED_CONF=$(echo "$CURRENT_CONF" | jq '.AudioLanguagePreference = "eng" | .SubtitleLanguagePreference = "eng" | .SubtitleMode = "NoSubtitles"')
-              curl -s -X POST -H "X-Emby-Token: $J_TOKEN" -H "Content-Type: application/json" \
-                "http://jellyfin:8096/Users/$USER_ID/Configuration" -d "$UPDATED_CONF" > /dev/null
+          CURRENT_CONF=$(curl -s -H "$JF_AUTH" "http://jellyfin:8096/Users/$USER_ID" | jq -c '.Configuration // empty' 2>/dev/null)
+          if [ ! -z "$CURRENT_CONF" ]; then
+            if [ "$(echo "$CURRENT_CONF" | jq -r '.AudioLanguagePreference')" != "eng" ] || [ "$(echo "$CURRENT_CONF" | jq -r '.SubtitleLanguagePreference')" != "eng" ] || [ "$(echo "$CURRENT_CONF" | jq -r '.SubtitleMode')" != "None" ]; then
+              echo "Setting English audio / subtitles-off defaults for Jellyfin user $USER_ID..."
+              UPDATED_CONF=$(echo "$CURRENT_CONF" | jq -c '.AudioLanguagePreference = "eng" | .SubtitleLanguagePreference = "eng" | .SubtitleMode = "None"')
+              curl -s -X POST -H "$JF_AUTH" -H "Content-Type: application/json" \
+                "http://jellyfin:8096/Users/Configuration?userId=$USER_ID" -d "$UPDATED_CONF" > /dev/null
             fi
           fi
         done

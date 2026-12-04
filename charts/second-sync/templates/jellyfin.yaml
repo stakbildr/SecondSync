@@ -28,28 +28,29 @@ spec:
         args:
           - |
             FILE="/config/config/encoding.xml"
+            # Every edit is a same-line substitution with [^<]* so it also works when Jellyfin
+            # writes encoding.xml on a single line (12.x's FixNullEncoderPreset migration saves it
+            # unformatted). Never use sed's line-insert (`/pattern/i`) here: on a one-line file it
+            # would put the text before the XML declaration and break the whole file.
             if [ -f "$FILE" ]; then
               echo "Patching Jellyfin hardware acceleration (AMD VAAPI)..."
-              sed -i "s|<HardwareAccelerationType>.*</HardwareAccelerationType>|<HardwareAccelerationType>vaapi</HardwareAccelerationType>|" "$FILE"
-              sed -i "s|<EnableTonemapping>.*</EnableTonemapping>|<EnableTonemapping>true</EnableTonemapping>|" "$FILE"
+              sed -i "s|<HardwareAccelerationType>[^<]*</HardwareAccelerationType>|<HardwareAccelerationType>vaapi</HardwareAccelerationType>|" "$FILE"
+              sed -i "s|<EnableTonemapping>[^<]*</EnableTonemapping>|<EnableTonemapping>true</EnableTonemapping>|" "$FILE"
               # VPP tonemapping is Intel QSV only — leaving it true on AMD breaks HDR transcodes.
-              sed -i "s|<EnableVppTonemapping>.*</EnableVppTonemapping>|<EnableVppTonemapping>false</EnableVppTonemapping>|" "$FILE"
-              sed -i "s|<AllowHevcEncoding>.*</AllowHevcEncoding>|<AllowHevcEncoding>true</AllowHevcEncoding>|" "$FILE"
+              sed -i "s|<EnableVppTonemapping>[^<]*</EnableVppTonemapping>|<EnableVppTonemapping>false</EnableVppTonemapping>|" "$FILE"
+              sed -i "s|<AllowHevcEncoding>[^<]*</AllowHevcEncoding>|<AllowHevcEncoding>true</AllowHevcEncoding>|" "$FILE"
               # NVDEC is NVIDIA-only; must be off now that decode happens on the AMD card.
-              sed -i "s|<EnableEnhancedNvdecDecoder>.*</EnableEnhancedNvdecDecoder>|<EnableEnhancedNvdecDecoder>false</EnableEnhancedNvdecDecoder>|" "$FILE"
+              sed -i "s|<EnableEnhancedNvdecDecoder>[^<]*</EnableEnhancedNvdecDecoder>|<EnableEnhancedNvdecDecoder>false</EnableEnhancedNvdecDecoder>|" "$FILE"
               # Pin the render node explicitly. renderD128 is the NVIDIA card on this host,
               # so leaving this unset lets Jellyfin probe the wrong GPU and fail.
-              if ! grep -q "VaapiDevice" "$FILE"; then
-                sed -i "/<\/EncodingOptions>/i \  <VaapiDevice>/dev/dri/renderD129</VaapiDevice>" "$FILE"
+              if grep -q "<VaapiDevice>" "$FILE"; then
+                sed -i "s|<VaapiDevice>[^<]*</VaapiDevice>|<VaapiDevice>/dev/dri/renderD129</VaapiDevice>|" "$FILE"
               else
-                sed -i "s|<VaapiDevice>.*</VaapiDevice>|<VaapiDevice>/dev/dri/renderD129</VaapiDevice>|" "$FILE"
+                sed -i "s|</EncodingOptions>|<VaapiDevice>/dev/dri/renderD129</VaapiDevice></EncodingOptions>|" "$FILE"
               fi
-              # Add Hardware Scaling if missing, then set to true
-              if ! grep -q "EnableHardwareScaling" "$FILE"; then
-                sed -i "/<\/EncodingOptions>/i \  <EnableHardwareScaling>true</EnableHardwareScaling>" "$FILE"
-              else
-                sed -i "s|<EnableHardwareScaling>.*</EnableHardwareScaling>|<EnableHardwareScaling>true</EnableHardwareScaling>|" "$FILE"
-              fi
+              # (The former "EnableHardwareScaling" insert is gone: Jellyfin has no such setting,
+              # so it dropped the element on every save. Hardware encoding is EnableHardwareEncoding,
+              # which defaults to true.)
             fi
         volumeMounts:
         - name: config-jellyfin
