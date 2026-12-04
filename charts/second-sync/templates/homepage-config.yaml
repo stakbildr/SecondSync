@@ -16,7 +16,7 @@ data:
   
   widgets.yaml: |
     - logo:
-        icon: https://raw.githubusercontent.com/TheRealCDH/SecondSync/main/logo.png
+        icon: https://raw.githubusercontent.com/stakbildr/SecondSync/main/logo.png
     - resources:
         cpu: true
         memory: true
@@ -101,4 +101,4 @@ data:
     - GitHub:
         - SecondSync Repo:
             - icon: github.png
-              href: https://github.com/TheRealCDH/SecondSync
+              href: https://github.com/stakbildr/SecondSync
