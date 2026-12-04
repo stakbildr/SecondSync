@@ -42,9 +42,24 @@ images:
   # port 5055 and API key). Pinned on purpose: overseerr-auth-patch.yaml replaces two compiled files
   # of this exact build, so re-check that patch against the new build before bumping this tag.
   seerr: ghcr.io/seerr-team/seerr:v3.5.2
-  jellyfin: jellyfin/jellyfin:10.11.8
+  # 10.11.11 (2026-06-06) is the last 10.11 release; it carries the 10.11.10 security fixes
+  # (GHSA-wwwm-px48-fpvq, high) and is the minimum for Intro Skipper 1.10.11.21+. Moving to
+  # Jellyfin 12 is a major upgrade: the 10.11 plugins below would have to move to their 12.x lines.
+  jellyfin: jellyfin/jellyfin:10.11.11
   alpine: alpine:3.20
   flaresolverr: ghcr.io/flaresolverr/flaresolverr:latest
   arm: automaticrippingmachine/automatic-ripping-machine:latest
   homepage: ghcr.io/gethomepage/homepage:latest
   cleanuparr: ghcr.io/cleanuparr/cleanuparr:latest
+
+# Jellyfin plugins installed by the jellyfin-plugins init container (templates/jellyfin.yaml).
+# Git is the only source for them: each meta.json is written with autoUpdate false, so Jellyfin's
+# own "Update Plugins" task leaves them alone. To upgrade, change version, targetAbi, url and
+# sha256 together (sha256 of the release zip; the plugin manifest only publishes an MD5), and keep
+# targetAbi <= the Jellyfin version above.
+jellyfinPlugins:
+  introSkipper:
+    version: "1.10.11.24"
+    targetAbi: "10.11.11.0"
+    url: https://github.com/intro-skipper/intro-skipper/releases/download/10.11/v1.10.11.24/intro-skipper-v1.10.11.24.zip
+    sha256: 719c7131455bb12461ed88cdbdec8bca02fd2ae406e7c4cbf0e18e458d8d5755

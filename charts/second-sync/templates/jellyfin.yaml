@@ -54,6 +54,58 @@ spec:
         volumeMounts:
         - name: config-jellyfin
           mountPath: /config
+      # Declarative Jellyfin plugins (pinned in values.yaml under jellyfinPlugins).
+      # Never blocks Jellyfin: a failed download or checksum mismatch only logs a warning and
+      # Jellyfin starts without the plugin.
+      - name: jellyfin-plugins
+        image: {{ .Values.images.alpine }}
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: IS_VERSION
+          value: {{ .Values.jellyfinPlugins.introSkipper.version | quote }}
+        - name: IS_ABI
+          value: {{ .Values.jellyfinPlugins.introSkipper.targetAbi | quote }}
+        - name: IS_URL
+          value: {{ .Values.jellyfinPlugins.introSkipper.url | quote }}
+        - name: IS_SHA256
+          value: {{ .Values.jellyfinPlugins.introSkipper.sha256 | quote }}
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            P=/config/plugins
+            mkdir -p "$P/configurations"
+
+            # 1. SkipMe.db is retired: its API (db.skipme.workers.dev) answers HTTP 410
+            #    "Service termination", and its last 10.11 build can never fetch segments again.
+            for d in "$P"/SkipMe.db_*; do
+              [ -e "$d" ] && { echo "Removing retired plugin $d"; rm -rf "$d"; }
+            done
+            rm -f "$P/configurations/SkipMe.Db.Plugin.xml" /config/data/introskipper/skipme-segments.db*
+
+            # 2. Intro Skipper at the pinned version; any other installed version is removed.
+            DIR="$P/Intro Skipper_$IS_VERSION"
+            for d in "$P"/"Intro Skipper_"*; do
+              [ -e "$d" ] && [ "$d" != "$DIR" ] && { echo "Removing other Intro Skipper version $d"; rm -rf "$d"; }
+            done
+            if [ ! -f "$DIR/IntroSkipper.dll" ]; then
+              echo "Installing Intro Skipper $IS_VERSION..."
+              rm -rf /tmp/is && mkdir -p /tmp/is
+              if wget -q -O /tmp/is/is.zip "$IS_URL" && echo "$IS_SHA256  /tmp/is/is.zip" | sha256sum -c -s; then
+                mkdir -p "$DIR" && unzip -o -q /tmp/is/is.zip -d "$DIR"
+              else
+                echo "WARNING: Intro Skipper download failed or checksum mismatch; starting Jellyfin without it." >&2
+                rm -rf "$DIR"
+              fi
+            fi
+            # Jellyfin reads meta.json for each plugin folder. Rewritten on every start so the
+            # plugin stays Active and autoUpdate stays false (Git owns the version).
+            if [ -f "$DIR/IntroSkipper.dll" ]; then
+              printf '%s\n' "{\"category\":\"MoviesAndShows\",\"changelog\":\"\",\"description\":\"Analyzes the audio of television episodes and detects introduction sequences.\",\"guid\":\"c83d86bb-a1e0-4c35-a113-e2101cf4ee6b\",\"name\":\"Intro Skipper\",\"overview\":\"Automatically detect and skip intros in television episodes\",\"owner\":\"intro-skipper\",\"targetAbi\":\"$IS_ABI\",\"version\":\"$IS_VERSION\",\"status\":\"Active\",\"autoUpdate\":false,\"imagePath\":\"\",\"assemblies\":[]}" > "$DIR/meta.json"
+              echo "Intro Skipper $IS_VERSION ready in $DIR"
+            fi
+        volumeMounts:
+        - name: config-jellyfin
+          mountPath: /config
       terminationGracePeriodSeconds: 60
       containers:
       - name: jellyfin
