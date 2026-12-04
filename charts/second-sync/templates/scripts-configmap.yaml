@@ -6,7 +6,7 @@ metadata:
 data:
   init.sh: |
     #!/bin/sh
-    apk add --no-cache jq sqlite
+    apk add --no-cache jq sqlite curl
     # 1. Derive Keys
     RAW_KEY=$(cat /etc/vpn/mull.key | tr -d '\n\r ')
     API_KEY=$(echo "$RAW_KEY" | sha256sum | cut -c1-32)
@@ -14,30 +14,50 @@ data:
     echo "$API_KEY" > /run/shared/api_key
     echo "$PASSWORD" > /run/shared/password
     
-    # 2. Initialize Jellyseerr (Overseerr) Config
+    # 2. Initialize Seerr config (formerly Seerr; Seerr migrated this same volume in place)
     CONFIG_DIR="/jellyseerr"
     FILE="$CONFIG_DIR/settings.json"
     DB_DIR="$CONFIG_DIR/db"
     DB_FILE="$DB_DIR/db.sqlite3"
-    
+
     mkdir -p "$DB_DIR"
-    
-    # Robust settings.json with migration fields - Using INTERNAL jellyfin:8096
-    echo "Writing fresh settings.json for Jellyseerr..."
-    printf '{"main":{"applicationTitle":"Jellyseerr","applicationUrl":"","mediaServerType":2,"localLogin":true,"mediaServerLogin":true,"newPlexLogin":true,"apiKey":"%s","locale":"en","originalLanguage":"en","streamingRegion":"US","discoverRegion":"US","cacheImages":false,"defaultPermissions":32,"blacklistedTags":"","blacklistedTagsLimit":50,"hideBlacklisted":false,"hideAvailable":false,"partialRequestsEnabled":true,"enableSpecialEpisodes":false,"youtubeUrl":"","defaultQuotas":{"movie":{},"tv":{}}},"jellyfin":{"name":"Main","ip":"jellyfin","hostname":"jellyfin","port":8096,"useSsl":false,"apiKey":"2727b02a3f414e0b95b9401cbaaa5c02","serverId":"26da23e0782d488382b90388c48397bd","libraries":[]},"public":{"initialized":true},"network":{"forceIpv4First":false,"csrfProtection":false,"trustProxy":false,"proxy":{"enabled":false,"hostname":"","port":8080,"useSsl":false,"user":"","password":"","bypassLocalAddresses":true,"bypassFilter":""}},"notifications":{"agents":{}},"jobs":{},"radarr":[],"sonarr":[],"tautulli":{}}' "$API_KEY" > "$FILE"
-    
+
+    # Look up the live Jellyfin admin user and server IDs. Seerr reads the Jellyfin library list
+    # as that user (GET /Users/<id>/Views), so a stale user ID makes every library sync 404 --
+    # which is what the old hardcoded f41a7362... did. The fallbacks below are the IDs this
+    # Jellyfin had on 2026-12-04, used only if Jellyfin isn't answering yet.
+    J_TOKEN="2727b02a3f414e0b95b9401cbaaa5c02"
+    J_USER_ID="786cd6673e584a9f8518f53bb3e1dbd3"
+    J_SERVER_ID="bb35b794e5994117a87422299c26dcf2"
+    for i in 1 2 3 4 5 6; do
+      U=$(curl -s -m 5 -H "X-Emby-Token: $J_TOKEN" http://jellyfin:8096/Users | jq -r '([.[] | select(.Name == "root")] + [.[] | select(.Policy.IsAdministrator)])[0].Id // empty' 2>/dev/null)
+      S=$(curl -s -m 5 http://jellyfin:8096/System/Info/Public | jq -r '.Id // empty' 2>/dev/null)
+      if [ -n "$U" ] && [ -n "$S" ]; then J_USER_ID="$U"; J_SERVER_ID="$S"; break; fi
+      echo "Jellyfin not answering yet ($i/6)..."
+      sleep 5
+    done
+    echo "Using Jellyfin admin user $J_USER_ID on server $J_SERVER_ID"
+
+    # Fresh settings.json on every start - Using INTERNAL jellyfin:8096.
+    # No legacy "jellyfin.hostname" key: Seerr's settings migration 0001 turns a bare
+    # "hostname":"jellyfin" into port 80, which silently broke every Jellyfin call before.
+    # main.mediaServerType must stay set (2 = Jellyfin): without it Seerr treats the volume as an
+    # Overseerr database and converts it to Plex.
+    echo "Writing fresh settings.json for Seerr..."
+    printf '{"main":{"applicationTitle":"Seerr","applicationUrl":"","mediaServerType":2,"localLogin":true,"mediaServerLogin":true,"newPlexLogin":true,"apiKey":"%s","locale":"en","originalLanguage":"en","streamingRegion":"US","discoverRegion":"US","cacheImages":false,"defaultPermissions":32,"blocklistedTags":"","blocklistedTagsLimit":50,"hideBlocklisted":false,"hideAvailable":false,"partialRequestsEnabled":true,"enableSpecialEpisodes":false,"youtubeUrl":"","defaultQuotas":{"movie":{},"tv":{}}},"jellyfin":{"name":"Main","ip":"jellyfin","port":8096,"useSsl":false,"urlBase":"","externalHostname":"","apiKey":"%s","serverId":"%s","libraries":[]},"public":{"initialized":true},"network":{"forceIpv4First":false,"csrfProtection":false,"trustProxy":false,"proxy":{"enabled":false,"hostname":"","port":8080,"useSsl":false,"user":"","password":"","bypassLocalAddresses":true,"bypassFilter":""}},"notifications":{"agents":{}},"jobs":{},"radarr":[],"sonarr":[],"tautulli":{}}' "$API_KEY" "$J_TOKEN" "$J_SERVER_ID" > "$FILE"
+
     # Ensure DB has the admin user
     echo "Ensuring Admin user is correctly configured in DB..."
     sqlite3 "$DB_FILE" "CREATE TABLE IF NOT EXISTS user (id INTEGER PRIMARY KEY AUTOINCREMENT, email VARCHAR NOT NULL, username VARCHAR, permissions INTEGER NOT NULL DEFAULT 0, userType INTEGER NOT NULL DEFAULT 1, avatar VARCHAR NOT NULL, jellyfinUsername VARCHAR, jellyfinUserId VARCHAR, jellyfinAuthToken VARCHAR, createdAt DATETIME, updatedAt DATETIME);"
-    sqlite3 "$DB_FILE" "INSERT OR IGNORE INTO user (id, email, username, permissions, userType, avatar, jellyfinUsername, jellyfinUserId, jellyfinAuthToken, createdAt, updatedAt) VALUES (1, 'admin@admin.local', 'root', 2, 3, '', 'root', 'f41a73621251487ebb26c9061c4d684e', '2727b02a3f414e0b95b9401cbaaa5c02', datetime('now'), datetime('now'));"
-    sqlite3 "$DB_FILE" "UPDATE user SET username='root', email='admin@admin.local', jellyfinUsername='root', jellyfinUserId='f41a73621251487ebb26c9061c4d684e', jellyfinAuthToken='2727b02a3f414e0b95b9401cbaaa5c02', userType=3, permissions=2 WHERE id=1;"
+    sqlite3 "$DB_FILE" "INSERT OR IGNORE INTO user (id, email, username, permissions, userType, avatar, jellyfinUsername, jellyfinUserId, jellyfinAuthToken, createdAt, updatedAt) VALUES (1, 'admin@admin.local', 'root', 2, 3, '', 'root', '$J_USER_ID', '$J_TOKEN', datetime('now'), datetime('now'));"
+    sqlite3 "$DB_FILE" "UPDATE user SET username='root', email='admin@admin.local', jellyfinUsername='root', jellyfinUserId='$J_USER_ID', jellyfinAuthToken='$J_TOKEN', userType=3, permissions=2 WHERE id=1;"
     
     chown -R 1000:1000 "$CONFIG_DIR"
 
   linker.sh: |
     #!/bin/bash
     # Override curl to always include a timeout. Prevents the loop from
-    # hanging indefinitely on slow endpoints (e.g. Jellyseerr library sync).
+    # hanging indefinitely on slow endpoints (e.g. Seerr library sync).
     CURL_BIN=$(command -v curl)
     curl() { "$CURL_BIN" --connect-timeout 5 --max-time 30 "$@"; }
     export -f curl
@@ -139,6 +159,8 @@ data:
     fi
 
     J_TOKEN="2727b02a3f414e0b95b9401cbaaa5c02"
+    # Set once the first Seerr full Jellyfin scan has been started by this linker run.
+    J_FULL_SCAN_DONE=0
     # Cached Cleanuparr API key (re-fetched on restart / if auth lapses).
     CL_APIKEY=""
 
@@ -146,9 +168,9 @@ data:
     while true; do
       echo "--- Loop iteration $(date) ---"
       
-      # 1. Patch Jellyseerr Configuration via API
+      # 1. Patch Seerr Configuration via API
       if curl -s "http://127.0.0.1:5055/api/v1/status" | grep -q "version"; then
-        echo "Ensuring Jellyseerr is linked via API..."
+        echo "Ensuring Seerr is linked via API..."
 
         # Lock discovery to English + US (no foreign content in the menu).
         # (settings.json template also sets these, so a restart keeps them.)
@@ -159,12 +181,12 @@ data:
         # settings.json). Idempotent: only re-POST when it's still enabled.
         J_SLIDERS=$(curl -s "http://127.0.0.1:5055/api/v1/settings/discover" -H "X-Api-Key: $API_KEY")
         if echo "$J_SLIDERS" | jq -e '.[] | select(.type==4 and .enabled==true)' > /dev/null 2>&1; then
-          echo "Disabling Jellyseerr Trending slider (not language-filterable)..."
+          echo "Disabling Seerr Trending slider (not language-filterable)..."
           curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/discover" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
             -d "$(echo "$J_SLIDERS" | jq -c '[.[] | if .type==4 then .enabled=false else . end]')" > /dev/null
         fi
         
-        # Link Radarr to Jellyseerr (always update to ensure correct root folder)
+        # Link Radarr to Seerr (always update to ensure correct root folder)
         R_PROFILE_ID=$(curl -s "http://127.0.0.1:7878/api/v3/qualityprofile?apikey=$API_KEY" | jq -r ".[] | select(.name == \"Any\") | .id")
         if [ -z "$R_PROFILE_ID" ] || [ "$R_PROFILE_ID" == "null" ]; then R_PROFILE_ID=1; fi
         
@@ -174,14 +196,14 @@ data:
           R_ID=$(echo "$R_EXISTING" | jq -r .id)
           R_UPDATED=$(echo "$R_EXISTING" | jq -c ".activeDirectory = \"/downloads/Movies\" | .activeProfileId = $R_PROFILE_ID | .activeProfileName = \"Any\"")
           curl -s -X PUT "http://127.0.0.1:5055/api/v1/settings/radarr/$R_ID" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" -d "$R_UPDATED" > /dev/null
-          echo "Updated Radarr in Jellyseerr (activeDirectory=/downloads/Movies)"
+          echo "Updated Radarr in Seerr (activeDirectory=/downloads/Movies)"
         else
-          echo "Linking Radarr to Jellyseerr..."
+          echo "Linking Radarr to Seerr..."
           curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/radarr" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
             -d "{\"name\": \"Radarr\", \"hostname\": \"127.0.0.1\", \"port\": 7878, \"apiKey\": \"$API_KEY\", \"useSsl\": false, \"baseUrl\": \"\", \"activeProfileId\": $R_PROFILE_ID, \"activeProfileName\": \"Any\", \"activeDirectory\": \"/downloads/Movies\", \"isDefault\": true, \"syncLevel\": 1, \"is4k\": false, \"minimumAvailability\": \"announced\"}" > /dev/null
         fi
 
-        # Link Sonarr to Jellyseerr (always update to ensure correct root folder)
+        # Link Sonarr to Seerr (always update to ensure correct root folder)
         S_PROFILE_ID=$(curl -s "http://127.0.0.1:8989/api/v3/qualityprofile?apikey=$API_KEY" | jq -r ".[] | select(.name == \"Any\") | .id")
         if [ -z "$S_PROFILE_ID" ] || [ "$S_PROFILE_ID" == "null" ]; then S_PROFILE_ID=1; fi
 
@@ -191,16 +213,36 @@ data:
           S_ID=$(echo "$S_EXISTING" | jq -r .id)
           S_UPDATED=$(echo "$S_EXISTING" | jq -c ".activeDirectory = \"/downloads/TV Shows\" | .activeProfileId = $S_PROFILE_ID | .activeProfileName = \"Any\"")
           curl -s -X PUT "http://127.0.0.1:5055/api/v1/settings/sonarr/$S_ID" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" -d "$S_UPDATED" > /dev/null
-          echo "Updated Sonarr in Jellyseerr (activeDirectory=/downloads/TV Shows)"
+          echo "Updated Sonarr in Seerr (activeDirectory=/downloads/TV Shows)"
         else
-          echo "Linking Sonarr to Jellyseerr..."
+          echo "Linking Sonarr to Seerr..."
           curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/sonarr" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
             -d "{\"name\": \"Sonarr\", \"hostname\": \"127.0.0.1\", \"port\": 8989, \"apiKey\": \"$API_KEY\", \"useSsl\": false, \"baseUrl\": \"\", \"activeProfileId\": $S_PROFILE_ID, \"activeProfileName\": \"Any\", \"activeDirectory\": \"/downloads/TV Shows\", \"isDefault\": true, \"syncLevel\": 1, \"is4k\": false, \"enableSeasonFolders\": true}" > /dev/null
         fi
         
-        # Trigger Jellyfin Library Sync
-        curl -s -X GET "http://127.0.0.1:5055/api/v1/settings/jellyfin/library?sync=true" -H "X-Api-Key: $API_KEY" > /dev/null
-        curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/jellyfin/sync" -H "X-Api-Key: $API_KEY" > /dev/null
+        # Jellyfin libraries: refresh Seerr's list from Jellyfin, then enable every library it
+        # returns (Seerr already leaves out music/boxsets/etc.). init.sh rewrites settings.json
+        # with an empty list on each pod start, so this re-enables them after every restart.
+        # Seerr 3.5 removed the old `GET /settings/jellyfin/library?sync=true`.
+        S_LIBS=$(curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/jellyfin/library/sync" -H "X-Api-Key: $API_KEY")
+        if echo "$S_LIBS" | jq -e 'type == "array" and length > 0' > /dev/null 2>&1; then
+          for LIB_ID in $(echo "$S_LIBS" | jq -r '.[] | select(.enabled == false) | .id'); do
+            echo "Enabling Jellyfin library '$(echo "$S_LIBS" | jq -r --arg id "$LIB_ID" '.[] | select(.id == $id) | .name')' in Seerr..."
+            curl -s -X PUT "http://127.0.0.1:5055/api/v1/settings/jellyfin/library/$LIB_ID" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
+              -d '{"enabled":true}' > /dev/null
+          done
+          # One full scan per linker start, so titles already in Jellyfin show as available
+          # without waiting for Seerr's own daily full scan. Needs {"start":true}: the old call
+          # sent no body, which Seerr treats as a status query, so it never started a scan.
+          if [ "$J_FULL_SCAN_DONE" != "1" ]; then
+            echo "Starting Seerr full Jellyfin scan..."
+            curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/jellyfin/sync" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
+              -d '{"start":true}' > /dev/null
+            J_FULL_SCAN_DONE=1
+          fi
+        else
+          echo "Seerr Jellyfin library sync failed: $(echo "$S_LIBS" | head -c 200)"
+        fi
       fi
 
       # 2. Jellyfin Database & Language Defaults

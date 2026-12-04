@@ -193,13 +193,17 @@ spec:
         - name: media
           mountPath: /downloads
 
-      - name: overseerr
-        image: {{ .Values.images.overseerr }}
-        env:
-        - name: PUID
-          value: "1000"
-        - name: PGID
-          value: "1000"
+      # --- REQUESTS: Seerr (successor of Jellyseerr) ---
+      # Same config volume (it migrates Jellyseerr's settings.json + db in place), same port 5055
+      # behind the unchanged `overseerr` Service / NodePort, same derived API key.
+      # Seerr runs as the image's `node` user (uid 1000) and ignores PUID/PGID; init.sh chowns
+      # the config volume to 1000:1000 on every start.
+      - name: seerr
+        image: {{ .Values.images.seerr }}
+        securityContext:
+          runAsUser: 1000
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
         volumeMounts:
         - name: config-overseerr
           mountPath: /app/config

@@ -77,3 +77,15 @@ data:
     });
 
     exports.default = authRoutes;
+
+    // Seerr 3.x imports this schema from routes/auth (Settings -> Linked accounts -> Jellyfin Quick
+    // Connect). Copied from the compiled ghcr.io/seerr-team/seerr:v3.5.2 file, so that import still
+    // resolves while this file replaces the original.
+    const zod_1 = require("zod");
+    exports.quickConnectSecret = zod_1.z.object({
+        secret: zod_1.z
+            .string()
+            .min(8)
+            .max(128)
+            .regex(/^[A-Fa-f0-9]+$/),
+    });

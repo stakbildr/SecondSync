@@ -27,12 +27,12 @@ data:
 
   services.yaml: |
     - Management:
-        - Jellyseerr:
-            icon: jellyseerr.png
+        - Seerr:
+            icon: seerr.png
             href: http://{{ .Values.tailscaleIP }}:30001
             description: Request Management
             widget:
-              type: jellyseerr
+              type: seerr
               url: http://127.0.0.1:5055
               key: {{ "{{" }}HOMEPAGE_VAR_API_KEY{{ "}}" }}
         - Prowlarr:
