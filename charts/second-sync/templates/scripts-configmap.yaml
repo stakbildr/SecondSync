@@ -43,8 +43,11 @@ data:
     # "hostname":"jellyfin" into port 80, which silently broke every Jellyfin call before.
     # main.mediaServerType must stay set (2 = Jellyfin): without it Seerr treats the volume as an
     # Overseerr database and converts it to Plex.
+    # jellyfin.externalHostname is the browser-facing (tailnet) address Seerr puts in its
+    # "Play on Jellyfin" links; left blank, the links pointed at http://jellyfin:8096, which only
+    # resolves inside the cluster.
     echo "Writing fresh settings.json for Seerr..."
-    printf '{"main":{"applicationTitle":"Seerr","applicationUrl":"","mediaServerType":2,"localLogin":true,"mediaServerLogin":true,"newPlexLogin":true,"apiKey":"%s","locale":"en","originalLanguage":"en","streamingRegion":"US","discoverRegion":"US","cacheImages":false,"defaultPermissions":32,"blocklistedTags":"","blocklistedTagsLimit":50,"hideBlocklisted":false,"hideAvailable":false,"partialRequestsEnabled":true,"enableSpecialEpisodes":false,"youtubeUrl":"","defaultQuotas":{"movie":{},"tv":{}}},"jellyfin":{"name":"Main","ip":"jellyfin","port":8096,"useSsl":false,"urlBase":"","externalHostname":"","apiKey":"%s","serverId":"%s","libraries":[]},"public":{"initialized":true},"network":{"forceIpv4First":false,"csrfProtection":false,"trustProxy":false,"proxy":{"enabled":false,"hostname":"","port":8080,"useSsl":false,"user":"","password":"","bypassLocalAddresses":true,"bypassFilter":""}},"notifications":{"agents":{}},"jobs":{},"radarr":[],"sonarr":[],"tautulli":{}}' "$API_KEY" "$J_TOKEN" "$J_SERVER_ID" > "$FILE"
+    printf '{"main":{"applicationTitle":"Seerr","applicationUrl":"","mediaServerType":2,"localLogin":true,"mediaServerLogin":true,"newPlexLogin":true,"apiKey":"%s","locale":"en","originalLanguage":"en","streamingRegion":"US","discoverRegion":"US","cacheImages":false,"defaultPermissions":32,"blocklistedTags":"","blocklistedTagsLimit":50,"hideBlocklisted":false,"hideAvailable":false,"partialRequestsEnabled":true,"enableSpecialEpisodes":false,"youtubeUrl":"","defaultQuotas":{"movie":{},"tv":{}}},"jellyfin":{"name":"Main","ip":"jellyfin","port":8096,"useSsl":false,"urlBase":"","externalHostname":"http://{{ .Values.tailscaleIP }}:{{ .Values.ports.jellyfin }}","apiKey":"%s","serverId":"%s","libraries":[]},"public":{"initialized":true},"network":{"forceIpv4First":false,"csrfProtection":false,"trustProxy":false,"proxy":{"enabled":false,"hostname":"","port":8080,"useSsl":false,"user":"","password":"","bypassLocalAddresses":true,"bypassFilter":""}},"notifications":{"agents":{}},"jobs":{},"radarr":[],"sonarr":[],"tautulli":{}}' "$API_KEY" "$J_TOKEN" "$J_SERVER_ID" > "$FILE"
 
     # Ensure DB has the admin user
     echo "Ensuring Admin user is correctly configured in DB..."
@@ -186,7 +189,8 @@ data:
             -d "$(echo "$J_SLIDERS" | jq -c '[.[] | if .type==4 then .enabled=false else . end]')" > /dev/null
         fi
         
-        # Link Radarr to Seerr (always update to ensure correct root folder)
+        # Link Radarr to Seerr (always update to ensure correct root folder). Seerr talks to it on
+        # 127.0.0.1 (same pod); externalUrl is the tailnet address for its "Open in Radarr" links.
         R_PROFILE_ID=$(curl -s "http://127.0.0.1:7878/api/v3/qualityprofile?apikey=$API_KEY" | jq -r ".[] | select(.name == \"Any\") | .id")
         if [ -z "$R_PROFILE_ID" ] || [ "$R_PROFILE_ID" == "null" ]; then R_PROFILE_ID=1; fi
         
@@ -194,16 +198,16 @@ data:
         R_EXISTING=$(echo "$R_SETTINGS" | jq -c ".[] | select(.name == \"Radarr\")")
         if [ ! -z "$R_EXISTING" ] && [ "$R_EXISTING" != "null" ]; then
           R_ID=$(echo "$R_EXISTING" | jq -r .id)
-          R_UPDATED=$(echo "$R_EXISTING" | jq -c ".activeDirectory = \"/downloads/Movies\" | .activeProfileId = $R_PROFILE_ID | .activeProfileName = \"Any\"")
+          R_UPDATED=$(echo "$R_EXISTING" | jq -c ".activeDirectory = \"/downloads/Movies\" | .activeProfileId = $R_PROFILE_ID | .activeProfileName = \"Any\" | .externalUrl = \"http://{{ .Values.tailscaleIP }}:{{ .Values.ports.radarr }}\"")
           curl -s -X PUT "http://127.0.0.1:5055/api/v1/settings/radarr/$R_ID" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" -d "$R_UPDATED" > /dev/null
           echo "Updated Radarr in Seerr (activeDirectory=/downloads/Movies)"
         else
           echo "Linking Radarr to Seerr..."
           curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/radarr" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
-            -d "{\"name\": \"Radarr\", \"hostname\": \"127.0.0.1\", \"port\": 7878, \"apiKey\": \"$API_KEY\", \"useSsl\": false, \"baseUrl\": \"\", \"activeProfileId\": $R_PROFILE_ID, \"activeProfileName\": \"Any\", \"activeDirectory\": \"/downloads/Movies\", \"isDefault\": true, \"syncLevel\": 1, \"is4k\": false, \"minimumAvailability\": \"announced\"}" > /dev/null
+            -d "{\"name\": \"Radarr\", \"hostname\": \"127.0.0.1\", \"port\": 7878, \"apiKey\": \"$API_KEY\", \"useSsl\": false, \"baseUrl\": \"\", \"activeProfileId\": $R_PROFILE_ID, \"activeProfileName\": \"Any\", \"activeDirectory\": \"/downloads/Movies\", \"isDefault\": true, \"syncLevel\": 1, \"is4k\": false, \"minimumAvailability\": \"announced\", \"externalUrl\": \"http://{{ .Values.tailscaleIP }}:{{ .Values.ports.radarr }}\"}" > /dev/null
         fi
 
-        # Link Sonarr to Seerr (always update to ensure correct root folder)
+        # Link Sonarr to Seerr (always update to ensure correct root folder; externalUrl as for Radarr)
         S_PROFILE_ID=$(curl -s "http://127.0.0.1:8989/api/v3/qualityprofile?apikey=$API_KEY" | jq -r ".[] | select(.name == \"Any\") | .id")
         if [ -z "$S_PROFILE_ID" ] || [ "$S_PROFILE_ID" == "null" ]; then S_PROFILE_ID=1; fi
 
@@ -211,13 +215,13 @@ data:
         S_EXISTING=$(echo "$S_SETTINGS" | jq -c ".[] | select(.name == \"Sonarr\")")
         if [ ! -z "$S_EXISTING" ] && [ "$S_EXISTING" != "null" ]; then
           S_ID=$(echo "$S_EXISTING" | jq -r .id)
-          S_UPDATED=$(echo "$S_EXISTING" | jq -c ".activeDirectory = \"/downloads/TV Shows\" | .activeProfileId = $S_PROFILE_ID | .activeProfileName = \"Any\"")
+          S_UPDATED=$(echo "$S_EXISTING" | jq -c ".activeDirectory = \"/downloads/TV Shows\" | .activeProfileId = $S_PROFILE_ID | .activeProfileName = \"Any\" | .externalUrl = \"http://{{ .Values.tailscaleIP }}:{{ .Values.ports.sonarr }}\"")
           curl -s -X PUT "http://127.0.0.1:5055/api/v1/settings/sonarr/$S_ID" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" -d "$S_UPDATED" > /dev/null
           echo "Updated Sonarr in Seerr (activeDirectory=/downloads/TV Shows)"
         else
           echo "Linking Sonarr to Seerr..."
           curl -s -X POST "http://127.0.0.1:5055/api/v1/settings/sonarr" -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
-            -d "{\"name\": \"Sonarr\", \"hostname\": \"127.0.0.1\", \"port\": 8989, \"apiKey\": \"$API_KEY\", \"useSsl\": false, \"baseUrl\": \"\", \"activeProfileId\": $S_PROFILE_ID, \"activeProfileName\": \"Any\", \"activeDirectory\": \"/downloads/TV Shows\", \"isDefault\": true, \"syncLevel\": 1, \"is4k\": false, \"enableSeasonFolders\": true}" > /dev/null
+            -d "{\"name\": \"Sonarr\", \"hostname\": \"127.0.0.1\", \"port\": 8989, \"apiKey\": \"$API_KEY\", \"useSsl\": false, \"baseUrl\": \"\", \"activeProfileId\": $S_PROFILE_ID, \"activeProfileName\": \"Any\", \"activeDirectory\": \"/downloads/TV Shows\", \"isDefault\": true, \"syncLevel\": 1, \"is4k\": false, \"enableSeasonFolders\": true, \"externalUrl\": \"http://{{ .Values.tailscaleIP }}:{{ .Values.ports.sonarr }}\"}" > /dev/null
         fi
         
         # Jellyfin libraries: refresh Seerr's list from Jellyfin, then enable every library it
