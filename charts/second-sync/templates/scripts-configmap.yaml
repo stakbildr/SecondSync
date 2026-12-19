@@ -460,6 +460,36 @@ data:
             MB_NEW=$(echo "$MB" | jq -c --arg u "https://cleanuparr.pages.dev/static/blacklist" '.enabled = true | .sonarr.enabled = true | .sonarr.blocklistType = "Blacklist" | .sonarr.blocklistPath = $u | .radarr.enabled = true | .radarr.blocklistType = "Blacklist" | .radarr.blocklistPath = $u')
             curl -s -X PUT "$CL/api/configuration/malware_blocker" -H "$AH" -H "Content-Type: application/json" -d "$MB_NEW" > /dev/null
           fi
+          # 8i. Delete torrents whose library copy is gone. Cleanuparr's "unlinked" detection (needs the read-only
+          #     /downloads mount on its container) tags a torrent in the radarr/tv-sonarr categories once none of
+          #     its files has a hardlink left, i.e. the library file was deleted via Seerr/Sonarr/Radarr or by hand.
+          #     Downloads still in a Sonarr/Radarr queue are skipped, so nothing is touched before import. The
+          #     "Unlinked" seeding rule then removes tagged torrents and their data. Two passes (tag, then delete).
+          DCC=$(curl -s -H "$AH" "$CL/api/configuration/download_cleaner")
+          DCID=$(echo "$DCC" | jq -r '[.clients[]? | select(.downloadClientName=="Transmission") | .downloadClientId][0] // empty')
+          if [ -n "$DCID" ]; then
+            UC_WANT='{"enabled":true,"targetCategory":"cleanuparr-unlinked","useTag":true,"ignoredRootDirs":[],"categories":["radarr","tv-sonarr"]}'
+            UC_HAVE=$(echo "$DCC" | jq -S -c --arg id "$DCID" '[.clients[] | select(.downloadClientId==$id) | .unlinkedConfig][0] // {}')
+            if [ "$UC_HAVE" != "$(echo "$UC_WANT" | jq -S -c .)" ]; then
+              echo "Cleanuparr: configuring unlinked-download detection..."
+              curl -s -X PUT "$CL/api/unlinked-config/$DCID" -H "$AH" -H "Content-Type: application/json" -d "$UC_WANT" > /dev/null
+            fi
+            SR_WANT='{"name":"Unlinked","categories":["radarr","tv-sonarr"],"trackerPatterns":[],"tagsAny":["cleanuparr-unlinked"],"tagsAll":[],"privacyType":"Both","maxRatio":0,"minSeedTime":0,"maxSeedTime":-1,"minSeeders":0,"maxInactiveDays":-1,"action":"Delete","deleteSourceFiles":true}'
+            SR_HAVE=$(curl -s -H "$AH" "$CL/api/seeding-rules/$DCID" | jq -c '[.[]? | select(.name=="Unlinked")][0] // empty')
+            if [ -z "$SR_HAVE" ]; then
+              echo "Cleanuparr: adding 'Unlinked' seeding rule..."
+              curl -s -X POST "$CL/api/seeding-rules/$DCID" -H "$AH" -H "Content-Type: application/json" -d "$SR_WANT" > /dev/null
+            elif [ "$(echo "$SR_HAVE" | jq -S -c '.categories')" != '["radarr","tv-sonarr"]' ]; then
+              echo "Cleanuparr: updating 'Unlinked' seeding rule categories..."
+              # Cleanuparr returns maxInactiveDays:null but rejects null on write, so send the request-shaped body.
+              curl -s -X PUT "$CL/api/seeding-rules/$(echo "$SR_HAVE" | jq -r .id)" -H "$AH" -H "Content-Type: application/json" -d "$SR_WANT" > /dev/null
+            fi
+            if [ "$(echo "$DCC" | jq -r '.enabled')" != "true" ] || [ "$(echo "$DCC" | jq -r '.cronExpression')" != "0 0/10 * * * ?" ]; then
+              echo "Cleanuparr: enabling Download Cleaner job (every 10 minutes)..."
+              curl -s -X PUT "$CL/api/configuration/download_cleaner" -H "$AH" -H "Content-Type: application/json" \
+                -d "$(echo "$DCC" | jq -c '.enabled = true | .cronExpression = "0 0/10 * * * ?"')" > /dev/null
+            fi
+          fi
         else
           echo "Cleanuparr: API key not available yet, will retry next loop."
         fi
