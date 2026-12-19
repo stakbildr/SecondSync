@@ -257,6 +257,12 @@ spec:
         volumeMounts:
         - name: config-cleanuparr
           mountPath: /config
+        # Unlinked-download detection stats the files at the exact paths Transmission reports
+        # (/downloads/...) to read hardlink counts. Read-only: Cleanuparr only inspects, Transmission
+        # (via torrent-remove) does any deleting. Without this mount it logs "file does not exist" and skips.
+        - name: media
+          mountPath: /downloads
+          readOnly: true
 
       - name: homepage
         image: {{ .Values.images.homepage }}
