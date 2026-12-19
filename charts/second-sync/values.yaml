@@ -35,28 +35,36 @@ transmission:
 
 # Image Tags
 images:
-  gluetun: qmcgaw/gluetun:latest
-  transmission: linuxserver/transmission:latest
-  sonarr: linuxserver/sonarr:latest
-  radarr: linuxserver/radarr:latest
-  prowlarr: linuxserver/prowlarr:latest
-  bazarr: linuxserver/bazarr:latest
+  # Everything here is pinned to <version tag>@<digest>, so a pod restart can never change the software by
+  # itself (these were all `:latest` with pullPolicy Always, so every restart silently re-pulled). The digest
+  # is what is actually pulled; the tag is for humans. To update: take the new version tag, put its digest
+  # after the @, bump Chart.yaml. Pinned 2026-12-19 to what the registries served that day.
+  # gluetun publishes no version tag on its image (it reports "latest", built 2026-12-18, commit 2e32e25).
+  gluetun: qmcgaw/gluetun@sha256:31f4c646cc951549cb4ec7cdf30fbf4089587b580634f623f34fe5233a9645a3
+  transmission: linuxserver/transmission:4.1.5-r0-ls376@sha256:1e4550fd5a2ad828a77b80f7ebdebf1d28d1b442f6047a9dd4c307e4a3666a2a
+  sonarr: linuxserver/sonarr:4.0.20.3014-ls10@sha256:cc6192b35a9e29b784f7ea5f5d0aed048efbecc31289283c502814c51cb56ec7
+  radarr: linuxserver/radarr:7.0.3.10918-ls331@sha256:07d984c203ea7f124d7382cf8155b3a84737f2d7877447259c9d20b69702d994
+  prowlarr: linuxserver/prowlarr:3.1.0.5799-ls173@sha256:1aa1afd6c10534389d0659d61108d9a5a983dff0e7e03e39c93b53a64c2df0e0
+  bazarr: linuxserver/bazarr:v1.6.3-ls377@sha256:eadd15749fabef3d6a8e4c65488bf71ee4df82e16c8bc7a030abedb0078d3fdb
   # Seerr replaced the deprecated fallenbagel/jellyseerr image on 2026-12-04 (same config volume,
   # port 5055 and API key). Pinned on purpose: overseerr-auth-patch.yaml replaces two compiled files
   # of this exact build, so re-check that patch against the new build before bumping this tag.
-  seerr: ghcr.io/seerr-team/seerr:v3.5.2
+  seerr: ghcr.io/seerr-team/seerr:v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2
   # Jellyfin 12.4 (2026-10-26), pinned to the immutable build tag (digest sha256:fea863d0...).
   # Upgraded from 10.11.11 on 2026-12-04; the 10.11 -> 12 database migration is one-way, so
   # rolling back means restoring the /config backup taken before the upgrade, not just this tag.
   # 12.x rejects the legacy X-Emby-Token / api_key auth: anything that calls the Jellyfin API
   # must send `Authorization: MediaBrowser Token="<key>"` (linker.sh, homepage widget v2).
+  # 12.4.20261026-211555 was still the newest 12.x release on 2026-12-19.
   jellyfin: jellyfin/jellyfin:12.4.20261026-211555
-  alpine: alpine:3.20
-  flaresolverr: ghcr.io/flaresolverr/flaresolverr:latest
-  arm: automaticrippingmachine/automatic-ripping-machine:latest
-  homepage: ghcr.io/gethomepage/homepage:latest
-  cleanuparr: ghcr.io/cleanuparr/cleanuparr:latest
-
+  alpine: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+  # Image of the arr-linker sidecar (curl/jq/sqlite3/python3 are installed on start by arr-deployment.yaml).
+  linker: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+  flaresolverr: ghcr.io/flaresolverr/flaresolverr:v3.5.2@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767
+  # ARM is scaled to 0 replicas in arm-deployment.yaml; 2.23.2 -> 2.25.0 on 2026-12-19.
+  arm: automaticrippingmachine/automatic-ripping-machine:2.25.0@sha256:23ebcb78e4576e02fd33bc827b60b395394f127a2304f62bb67fea10f5b15dcd
+  homepage: ghcr.io/gethomepage/homepage:v2.10.0@sha256:4bc3722255a9265326a963ec0897fd4281a3431f7506e0b4f72dd51187f2242f
+  cleanuparr: ghcr.io/cleanuparr/cleanuparr:2.11.3@sha256:cdfeff21366be8a1018b90af9e98467f555ace2b738a5a50961546bdf673c1f5
 # Jellyfin plugins installed by the jellyfin-plugins init container (templates/jellyfin.yaml).
 # Git is the only source for them: each meta.json is written with autoUpdate false, so Jellyfin's
 # own "Update Plugins" task leaves them alone. To upgrade, change version, targetAbi, url and

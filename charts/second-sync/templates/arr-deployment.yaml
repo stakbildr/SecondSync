@@ -5,6 +5,11 @@ metadata:
   namespace: flux-system
 spec:
   replicas: 1
+  # Recreate, not RollingUpdate: the config volumes are ReadWriteOnce SQLite databases (Sonarr, Radarr,
+  # Prowlarr, ...). A rolling update runs the old and the new pod side by side on the same files for a while
+  # (seen on every rollout: Transmission even logged "Another process is already using /config").
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: arr-stack
@@ -29,7 +34,7 @@ spec:
           value: "1"
       initContainers:
       - name: key-derivator
-        image: alpine
+        image: {{ .Values.images.alpine }}
         command: ["/bin/sh", "/run/scripts/init.sh"]
         volumeMounts:
         - name: vpn-key
@@ -43,9 +48,25 @@ spec:
           mountPath: /run/scripts
           readOnly: true
       containers:
+      # Health probes are LIVENESS (+ startup) only, on purpose. A readiness probe would make one slow container
+      # mark the whole pod NotReady and drop every Service's endpoints (the failure the homepage comment below
+      # describes). Liveness just restarts a container that is genuinely hung, after ~3 minutes of failures.
+      # flaresolverr and arr-linker have none: FlareSolverr can legitimately take 80+ s to answer under load
+      # and arr-linker serves no port.
       # --- VPN GATEWAY ---
       - name: gluetun
         image: {{ .Values.images.gluetun }}
+        startupProbe:
+          exec:
+            command: ["/gluetun-entrypoint", "healthcheck"]
+          periodSeconds: 10
+          failureThreshold: 30
+        livenessProbe:
+          exec:
+            command: ["/gluetun-entrypoint", "healthcheck"]
+          periodSeconds: 30
+          timeoutSeconds: 15
+          failureThreshold: 6
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -80,6 +101,17 @@ spec:
       # --- ARR APPS ---
       - name: transmission
         image: {{ .Values.images.transmission }}
+        startupProbe:
+          tcpSocket:
+            port: 9091
+          periodSeconds: 10
+          failureThreshold: 30
+        livenessProbe:
+          tcpSocket:
+            port: 9091
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -104,6 +136,19 @@ spec:
 
       - name: sonarr
         image: {{ .Values.images.sonarr }}
+        startupProbe:
+          httpGet:
+            path: /ping
+            port: 8989
+          periodSeconds: 10
+          failureThreshold: 60
+        livenessProbe:
+          httpGet:
+            path: /ping
+            port: 8989
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -128,6 +173,19 @@ spec:
 
       - name: radarr
         image: {{ .Values.images.radarr }}
+        startupProbe:
+          httpGet:
+            path: /ping
+            port: 7878
+          periodSeconds: 10
+          failureThreshold: 60
+        livenessProbe:
+          httpGet:
+            path: /ping
+            port: 7878
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -152,6 +210,19 @@ spec:
 
       - name: prowlarr
         image: {{ .Values.images.prowlarr }}
+        startupProbe:
+          httpGet:
+            path: /ping
+            port: 9696
+          periodSeconds: 10
+          failureThreshold: 60
+        livenessProbe:
+          httpGet:
+            path: /ping
+            port: 9696
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -172,6 +243,17 @@ spec:
 
       - name: bazarr
         image: {{ .Values.images.bazarr }}
+        startupProbe:
+          tcpSocket:
+            port: 6767
+          periodSeconds: 10
+          failureThreshold: 30
+        livenessProbe:
+          tcpSocket:
+            port: 6767
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -200,6 +282,19 @@ spec:
       # the config volume to 1000:1000 on every start.
       - name: seerr
         image: {{ .Values.images.seerr }}
+        startupProbe:
+          httpGet:
+            path: /api/v1/status
+            port: 5055
+          periodSeconds: 10
+          failureThreshold: 60
+        livenessProbe:
+          httpGet:
+            path: /api/v1/status
+            port: 5055
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         securityContext:
           runAsUser: 1000
           runAsGroup: 1000
@@ -245,6 +340,19 @@ spec:
       # (NodePort {{ .Values.ports.cleanuparr }}); the config persists in the PVC.
       - name: cleanuparr
         image: {{ .Values.images.cleanuparr }}
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 11011
+          periodSeconds: 10
+          failureThreshold: 30
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 11011
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         env:
         - name: PORT
           value: "11011"
@@ -266,6 +374,17 @@ spec:
 
       - name: homepage
         image: {{ .Values.images.homepage }}
+        startupProbe:
+          tcpSocket:
+            port: 3000
+          periodSeconds: 10
+          failureThreshold: 30
+        livenessProbe:
+          tcpSocket:
+            port: 3000
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 6
         command: ["/bin/sh", "-c"]
         args:
           - |
@@ -304,7 +423,7 @@ spec:
 
       # --- AUTO-LINKER SIDE CAR ---
       - name: arr-linker
-        image: debian:bookworm-slim
+        image: {{ .Values.images.linker }}
         command: ["/bin/bash", "-c"]
         args:
           - |

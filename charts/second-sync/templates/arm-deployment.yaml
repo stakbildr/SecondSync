@@ -4,6 +4,8 @@ metadata:
   name: arm
 spec:
   replicas: 0
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: arm
@@ -17,7 +19,7 @@ spec:
       shareProcessNamespace: true
       initContainers:
       - name: arm-permissions
-        image: alpine
+        image: {{ .Values.images.alpine }}
         command: ["/bin/sh", "-c"]
         args:
           - |
