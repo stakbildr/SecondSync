@@ -316,12 +316,20 @@ spec:
           value: info
         - name: TZ
           value: UTC
+        # Skip images/CSS/fonts in the headless browser: Cloudflare challenges do not need them and each
+        # concurrent Chrome is much smaller (also saves bandwidth through the VPN).
+        - name: DISABLE_MEDIA
+          value: "true"
         resources:
           requests:
             cpu: 250m
             memory: 768Mi
+          # Idle it uses ~200 MB, but every request launches a fresh Chrome (150-400 MB each) and Prowlarr fires
+          # many Cloudflare-protected searches at once; with the 1Gi /dev/shm below counted in the same cgroup
+          # a 2Gi limit was hit constantly and the kernel OOM-killed Chrome/Xvfb (2026-12-18, crash loops
+          # 12-05..12-13). Upstream has open reports of orphaned chromium processes on 3.5.2 (#1815, #1810).
           limits:
-            memory: 2Gi
+            memory: 4Gi
         volumeMounts:
         # Headless Chrome keeps renderer/IPC data in /dev/shm. k8s defaults it
         # to 64MB, which starves Chrome and makes Cloudflare challenges stall or
