@@ -29,6 +29,9 @@ ports:
 transmission:
   username: root
   password: root
+  # Torrents stop seeding at this ratio; Remove Completed in Sonarr/Radarr then deletes the torrent and its
+  # complete/ copy (the library file is a hardlink and stays). Set on every start by linker.sh.
+  seedRatioLimit: 2.0
 
 # Image Tags
 images:

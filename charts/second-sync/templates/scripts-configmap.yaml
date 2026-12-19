@@ -135,6 +135,18 @@ data:
       fi
     done
 
+    # 2.6. Seeding goal. Transmission stops a torrent at this ratio; with Remove Completed (2.) the arr then
+    #      deletes the torrent AND its complete/ copy once the library file is imported (hardlink, so the
+    #      library copy stays). Transmission only persists its settings on a clean shutdown, so set it here
+    #      on every start instead of trusting settings.json.
+    TR_RPC="http://127.0.0.1:9091/transmission/rpc"
+    TR_SID=$(curl -s -u "$USER:$PASSWORD" -D - -o /dev/null "$TR_RPC" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-transmission-session-id"{print $2}')
+    if [ -n "$TR_SID" ]; then
+      curl -s -u "$USER:$PASSWORD" -H "X-Transmission-Session-Id: $TR_SID" "$TR_RPC" \
+        -d '{"method":"session-set","arguments":{"seedRatioLimit":{{ .Values.transmission.seedRatioLimit }},"seedRatioLimited":true}}' > /dev/null
+      echo "Transmission seed ratio limit set to {{ .Values.transmission.seedRatioLimit }}"
+    fi
+
     # 3. Add Root Folders (Radarr=Movies, Sonarr=TV)
     for APP in "7878:/downloads/Movies" "8989:/downloads/TV Shows"; do
       PORT=$(echo $APP | cut -d: -f1)
@@ -427,6 +439,26 @@ data:
             echo "Cleanuparr: enabling Queue Cleaner job..."
             QC_NEW=$(echo "$QC" | jq -c '.enabled=true | .downloadingMetadataMaxStrikes = (if ((.downloadingMetadataMaxStrikes // 0) >= 3) then .downloadingMetadataMaxStrikes else 3 end)')
             curl -s -X PUT "$CL/api/configuration/queue_cleaner" -H "$AH" -H "Content-Type: application/json" -d "$QC_NEW" > /dev/null
+          fi
+          # 8g. Failed imports. Public indexers serve bait releases (a lone .zip, an .exe with no video) that the
+          #     arrs grab "successfully" but can never import, so they sit in the queue forever and the episode
+          #     is never searched again. 3 strikes (the minimum Cleanuparr accepts) on ONLY these messages
+          #     removes the item, blocklists it and triggers a replacement search. Include-mode + explicit
+          #     patterns means ordinary failures ("not an upgrade", etc.) are left for a human.
+          QC=$(curl -s -H "$AH" "$CL/api/configuration/queue_cleaner")
+          if [ ! -z "$QC" ] && [ "$(echo "$QC" | jq -r '.failedImport.maxStrikes // 0')" -lt 3 ]; then
+            echo "Cleanuparr: enabling failed-import handling..."
+            QC_NEW=$(echo "$QC" | jq -c '.failedImport.maxStrikes = 3 | .failedImport.patternMode = "Include" | .failedImport.patterns = ["No files found are eligible for import", "executable", "dangerous"]')
+            curl -s -X PUT "$CL/api/configuration/queue_cleaner" -H "$AH" -H "Content-Type: application/json" -d "$QC_NEW" > /dev/null
+          fi
+          # 8h. Malware Blocker for Sonarr + Radarr with Cleanuparr's maintained blocklist. A torrent whose files
+          #     are ALL blocked is removed + blocklisted + re-searched; if only some are (e.g. an .exe next to
+          #     the real video) just those files are skipped and the video still downloads and imports.
+          MB=$(curl -s -H "$AH" "$CL/api/configuration/malware_blocker")
+          if [ ! -z "$MB" ] && [ "$(echo "$MB" | jq -r '(.enabled and .sonarr.enabled and .radarr.enabled) // false')" != "true" ]; then
+            echo "Cleanuparr: enabling Malware Blocker for Sonarr + Radarr..."
+            MB_NEW=$(echo "$MB" | jq -c --arg u "https://cleanuparr.pages.dev/static/blacklist" '.enabled = true | .sonarr.enabled = true | .sonarr.blocklistType = "Blacklist" | .sonarr.blocklistPath = $u | .radarr.enabled = true | .radarr.blocklistType = "Blacklist" | .radarr.blocklistPath = $u')
+            curl -s -X PUT "$CL/api/configuration/malware_blocker" -H "$AH" -H "Content-Type: application/json" -d "$MB_NEW" > /dev/null
           fi
         else
           echo "Cleanuparr: API key not available yet, will retry next loop."
