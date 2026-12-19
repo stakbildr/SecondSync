@@ -522,11 +522,12 @@ data:
 
       # 10. Auto-adopt: sort + rename media the owner drops into the library by hand (new release folders in
       #     Movies/ or TV Shows/, loose movie files, new files in folders the arrs already manage). Runs once
-      #     when the linker starts and then nightly at autoAdopt.hour (UTC). Adds things UNMONITORED (no searches,
+      #     when the linker starts and then nightly at autoAdopt.hour o'clock in autoAdopt.timezone (follows
+      #     daylight saving). Adds things UNMONITORED (no searches,
       #     no downloads), only acts on confident title+year matches, never deletes. See adopt.py.
       if [ "{{ .Values.autoAdopt.enabled }}" = "true" ] && command -v python3 > /dev/null 2>&1; then
-        ADOPT_TODAY=$(date -u +%F)
-        if [ -z "$ADOPT_LAST" ] || { [ "$(date -u +%H)" = "{{ .Values.autoAdopt.hour }}" ] && [ "$ADOPT_LAST" != "$ADOPT_TODAY" ]; }; then
+        ADOPT_TODAY=$(TZ="{{ .Values.autoAdopt.timezone }}" date +%F)
+        if [ -z "$ADOPT_LAST" ] || { [ "$(TZ="{{ .Values.autoAdopt.timezone }}" date +%H)" = "{{ .Values.autoAdopt.hour }}" ] && [ "$ADOPT_LAST" != "$ADOPT_TODAY" ]; }; then
           ADOPT_LAST=$ADOPT_TODAY
           ARR_API_KEY=$API_KEY python3 /run/scripts/adopt.py 2>&1 | sed 's/^/  /'
         fi

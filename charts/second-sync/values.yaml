@@ -72,12 +72,14 @@ jellyfinPlugins:
     sha256: a898f2e451a5421e02d09efb9c11d7fe3226ea122605260a3c57811ce01963ff
 
 # Auto-adopt: sorts and renames media the owner drops into the library by hand (see adopt.py in the
-# arr-scripts ConfigMap). Runs when the linker starts and nightly at "hour" (UTC). New items are added to
+# arr-scripts ConfigMap). Runs when the linker starts and nightly at "hour" o'clock in "timezone" (so it
+# follows daylight saving). New items are added to
 # Sonarr/Radarr UNMONITORED (no searches or downloads); only confident title+year matches are touched;
 # nothing is ever deleted. Folders listed in "ignore" are never touched (hand-managed on purpose).
 autoAdopt:
   enabled: true
   hour: "04"
+  timezone: America/Los_Angeles
   minAgeMinutes: 30
   ignore:
     - Harry Potter
