@@ -525,10 +525,10 @@ data:
       #     when the linker starts and then nightly at autoAdopt.hour (UTC). Adds things UNMONITORED (no searches,
       #     no downloads), only acts on confident title+year matches, never deletes. See adopt.py.
       if [ "{{ .Values.autoAdopt.enabled }}" = "true" ] && command -v python3 > /dev/null 2>&1; then
-        ADOPT_TODAY=2026-12-18
-        if [ -z "" ] || { [ "18" = "{{ .Values.autoAdopt.hour }}" ] && [ "" != "" ]; }; then
-          ADOPT_LAST=
-          ARR_API_KEY= python3 /run/scripts/adopt.py 2>&1 | sed 's/^/  /'
+        ADOPT_TODAY=$(date -u +%F)
+        if [ -z "$ADOPT_LAST" ] || { [ "$(date -u +%H)" = "{{ .Values.autoAdopt.hour }}" ] && [ "$ADOPT_LAST" != "$ADOPT_TODAY" ]; }; then
+          ADOPT_LAST=$ADOPT_TODAY
+          ARR_API_KEY=$API_KEY python3 /run/scripts/adopt.py 2>&1 | sed 's/^/  /'
         fi
       fi
 
