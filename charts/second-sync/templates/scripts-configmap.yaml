@@ -112,12 +112,16 @@ data:
       if [ ! -z "$EXISTING" ] && [ "$EXISTING" != "null" ]; then
         ID=$(echo $EXISTING | jq -r .id)
         echo "Updating Transmission in app on port $PORT..."
-        UPDATED=$(echo $EXISTING | jq -c ".fields = [{\"name\": \"host\", \"value\": \"127.0.0.1\"}, {\"name\": \"port\", \"value\": 9091}, {\"name\": \"username\", \"value\": \"$USER\"}, {\"name\": \"password\", \"value\": \"$PASSWORD\"}]")
+        # Only touch host/port/credentials (keep category and every other field the app already has:
+        # the old code replaced the whole fields array on each pod start), and keep Remove Completed ON so
+        # a finished+seeded torrent AND its complete/ copy are removed once the library file is imported
+        # (the library copy is a hardlink, so it stays). Seeding ends at Transmission's ratio limit.
+        UPDATED=$(echo $EXISTING | jq -c --arg u "$USER" --arg p "$PASSWORD" '.removeCompletedDownloads = true | .fields |= map(if .name == "host" then .value = "127.0.0.1" elif .name == "port" then .value = 9091 elif .name == "username" then .value = $u elif .name == "password" then .value = $p else . end)')
         curl -s -X PUT "http://127.0.0.1:$PORT/api/v3/downloadclient/$ID?apikey=$API_KEY" -H "Content-Type: application/json" -d "$UPDATED" > /dev/null
       else
         echo "Adding Transmission to app on port $PORT..."
         curl -s -X POST "http://127.0.0.1:$PORT/api/v3/downloadclient?apikey=$API_KEY" -H "Content-Type: application/json" \
-          -d "{\"name\": \"Transmission\", \"enable\": true, \"priority\": 1, \"implementation\": \"Transmission\", \"configContract\": \"TransmissionSettings\", \"fields\": [{\"name\": \"host\", \"value\": \"127.0.0.1\"}, {\"name\": \"port\", \"value\": 9091}, {\"name\": \"username\", \"value\": \"$USER\"}, {\"name\": \"password\", \"value\": \"$PASSWORD\"}]}" > /dev/null
+          -d "{\"name\": \"Transmission\", \"enable\": true, \"priority\": 1, \"removeCompletedDownloads\": true, \"implementation\": \"Transmission\", \"configContract\": \"TransmissionSettings\", \"fields\": [{\"name\": \"host\", \"value\": \"127.0.0.1\"}, {\"name\": \"port\", \"value\": 9091}, {\"name\": \"username\", \"value\": \"$USER\"}, {\"name\": \"password\", \"value\": \"$PASSWORD\"}]}" > /dev/null
       fi
     done
 
