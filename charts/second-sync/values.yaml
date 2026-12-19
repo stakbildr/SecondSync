@@ -70,3 +70,24 @@ jellyfinPlugins:
     targetAbi: "12.4.0.0"
     url: https://github.com/intro-skipper/intro-skipper/releases/download/12.0/v12.0.8.0/intro-skipper-v12.0.8.0.zip
     sha256: a898f2e451a5421e02d09efb9c11d7fe3226ea122605260a3c57811ce01963ff
+
+# Auto-adopt: sorts and renames media the owner drops into the library by hand (see adopt.py in the
+# arr-scripts ConfigMap). Runs when the linker starts and nightly at "hour" (UTC). New items are added to
+# Sonarr/Radarr UNMONITORED (no searches or downloads); only confident title+year matches are touched;
+# nothing is ever deleted. Folders listed in "ignore" are never touched (hand-managed on purpose).
+autoAdopt:
+  enabled: true
+  hour: "04"
+  minAgeMinutes: 30
+  ignore:
+    - Harry Potter
+    - LOTR
+    - Star Trek Movies
+    - Star Wars
+    - The Matrix
+    - unidentified
+    - Dangerous Days - Making Blade Runner (2007)
+    - Ложное искушение_2006_Blu-ray Disc
+    - Westworld.S01.2160p.BluRay.HEVC.TrueHD.7.1.Atmos-SUPERSIZE
+    - Das Boot (1985) Original Uncut Season 1 S01 (1080p BluRay x265 HEVC 10bit AAC 5.1 German Silence)
+    - Star.Wars.Andor.The.TV.Film.Cuts-s01.x265.HDR.2160p-NumeralJ

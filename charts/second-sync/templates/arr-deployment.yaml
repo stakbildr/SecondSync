@@ -315,7 +315,7 @@ spec:
             echo "Waiting for DNS/VPN to come up..."
             export DEBIAN_FRONTEND=noninteractive
             i=0
-            until apt-get update >/dev/null 2>&1 && apt-get install -y --no-install-recommends curl jq sqlite3 ca-certificates procps >/dev/null 2>&1; do
+            until apt-get update >/dev/null 2>&1 && apt-get install -y --no-install-recommends curl jq sqlite3 ca-certificates procps python3 >/dev/null 2>&1; do
               i=$((i+1))
               if [ $i -ge 60 ]; then
                 echo "apt-get install failed after 60 attempts, exiting"
@@ -332,10 +332,18 @@ spec:
           value: {{ .Values.transmission.username | quote }}
         - name: TR_PASS
           value: {{ .Values.transmission.password | quote }}
+        - name: ADOPT_IGNORE
+          value: {{ .Values.autoAdopt.ignore | toJson | quote }}
+        - name: ADOPT_MIN_AGE_MIN
+          value: {{ .Values.autoAdopt.minAgeMinutes | quote }}
         volumeMounts:
         - name: shared-keys
           mountPath: /run/shared
           readOnly: true
+        # Auto-adopt (adopt.py) fixes permissions on dragged-in items (they arrive root-owned) and moves loose
+        # movie files into their own folder, so this one needs write access to the library.
+        - name: media
+          mountPath: /downloads
         - name: arr-scripts
           mountPath: /run/scripts
         - name: config-overseerr

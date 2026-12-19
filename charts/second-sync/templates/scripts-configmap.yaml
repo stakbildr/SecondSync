@@ -520,5 +520,402 @@ data:
         fi
       done
 
+      # 10. Auto-adopt: sort + rename media the owner drops into the library by hand (new release folders in
+      #     Movies/ or TV Shows/, loose movie files, new files in folders the arrs already manage). Runs once
+      #     when the linker starts and then nightly at autoAdopt.hour (UTC). Adds things UNMONITORED (no searches,
+      #     no downloads), only acts on confident title+year matches, never deletes. See adopt.py.
+      if [ "{{ .Values.autoAdopt.enabled }}" = "true" ] && command -v python3 > /dev/null 2>&1; then
+        ADOPT_TODAY=2026-12-18
+        if [ -z "" ] || { [ "18" = "{{ .Values.autoAdopt.hour }}" ] && [ "" != "" ]; }; then
+          ADOPT_LAST=
+          ARR_API_KEY= python3 /run/scripts/adopt.py 2>&1 | sed 's/^/  /'
+        fi
+      fi
+
       sleep 300
     done
+
+  adopt.py: |
+    #!/usr/bin/env python3
+    """Auto-adopt: sort and rename media the owner drops into the library by hand.
+
+    Runs nightly (and once at start) from the arr-linker sidecar. Standard library only.
+
+    What it does, per arr:
+      * unmapped folders in the library root (a release folder dragged into TV Shows/ or Movies/)
+        -> matched to TVDB/TMDB by title + year, added UNMONITORED (no searches, no downloads),
+           moved to "Title (Year)" and renamed to the stock naming scheme.
+      * loose video files directly in Movies/ -> put in their own folder, added, renamed.
+      * new files inside folders the arr already manages -> picked up by a rescan and renamed.
+    Only confident matches are touched. Anything ambiguous, multi-movie (collections), Blu-ray
+    disc structures, or modified in the last ADOPT_MIN_AGE_MIN minutes (still copying) is left alone
+    and listed in the log. Nothing is ever deleted.
+
+      adopt.py [--dry-run]
+    Env: ADOPT_IGNORE (JSON list of folder names to never touch), ADOPT_MIN_AGE_MIN (default 30),
+         SONARR_URL / RADARR_URL (default 127.0.0.1), MEDIA_LOCAL (where /downloads is mounted here).
+    """
+    import difflib, json, os, re, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
+
+    DRY = "--dry-run" in sys.argv
+    KEY = os.environ.get("ARR_API_KEY") or open("/run/shared/api_key").read().strip()
+    BASE = {"sonarr": os.environ.get("SONARR_URL", "http://127.0.0.1:8989") + "/api/v3",
+            "radarr": os.environ.get("RADARR_URL", "http://127.0.0.1:7878") + "/api/v3"}
+    IGNORE = set(json.loads(os.environ.get("ADOPT_IGNORE", "[]")))
+    MIN_AGE = int(os.environ.get("ADOPT_MIN_AGE_MIN", "30")) * 60
+    MEDIA_LOCAL = os.environ.get("MEDIA_LOCAL", "/downloads")
+    VID = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".wmv", ".mov", ".mpg", ".mpeg")
+    SUBS = (".srt", ".sub", ".idx", ".ass", ".ssa", ".sup", ".nfo")
+    BIG = 300 * 1024 * 1024
+    LOG = []
+
+
+    def log(msg):
+        print("adopt:", msg, flush=True)
+        LOG.append(msg)
+
+
+    def L(p):  # arr path -> local filesystem path
+        return p.replace("/downloads", MEDIA_LOCAL, 1) if p.startswith("/downloads") else p
+
+
+    def api(app, method, path, body=None, q=None, timeout=120):
+        url = BASE[app] + path + (("?" + urllib.parse.urlencode(q)) if q else "")
+        req = urllib.request.Request(url, method=method, headers={"X-Api-Key": KEY, "Content-Type": "application/json"},
+                                     data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                t = r.read()
+                return json.loads(t) if t else None
+        except urllib.error.HTTPError as e:
+            return {"__error__": e.code, "body": e.read().decode(errors="replace")[:300]}
+        except Exception as e:  # arr not reachable etc.
+            return {"__error__": 0, "body": str(e)[:200]}
+
+
+    def failed(r):
+        return isinstance(r, dict) and "__error__" in r
+
+
+    def wait_idle(app, secs=600):
+        t0 = time.time()
+        while time.time() - t0 < secs:
+            c = api(app, "GET", "/command")
+            if failed(c) or not [x for x in c if x["status"] in ("queued", "started")]:
+                return
+            time.sleep(3)
+
+
+    def norm(s):
+        s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower().replace("&", " and ")
+        s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+        return re.sub(r"^the ", "", s)
+
+
+    def inspect(path):
+        """Look inside a folder (or file): video files, newest mtime, Blu-ray structure."""
+        info = {"vids": [], "newest": 0, "bd": False, "files": 0}
+        if os.path.isfile(path):
+            st = os.lstat(path)
+            info.update(newest=st.st_mtime, files=1, vids=[(path, st.st_size)] if path.lower().endswith(VID) else [])
+            return info
+        for dp, dn, fn in os.walk(path):
+            if any(d.upper() in ("BDMV", "VIDEO_TS") for d in dn):
+                info["bd"] = True
+            for f in fn:
+                p = os.path.join(dp, f)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                info["files"] += 1
+                info["newest"] = max(info["newest"], st.st_mtime)
+                if f.lower().endswith((".iso", ".img")):
+                    info["bd"] = True
+                if f.lower().endswith(VID):
+                    info["vids"].append((p, st.st_size))
+        return info
+
+
+    def fix_perms(path):
+        """Dragged-in items arrive root-owned 644/755; the arrs run as uid 1000. Library policy: dirs 777, files 666."""
+        if DRY:
+            return
+        for dp, dn, fn in os.walk(path):
+            for n, mode in [(d, 0o777) for d in dn] + [(f, 0o666) for f in fn] + [(".", 0o777)]:
+                p = os.path.join(dp, n)
+                try:
+                    st = os.lstat(p)
+                    if not os.path.islink(p) and (st.st_mode & 0o777 & mode) != mode:
+                        os.chmod(p, (st.st_mode & ~0o777) | (st.st_mode & 0o777) | mode)
+                except OSError:
+                    pass
+
+
+    def settled(info):
+        return time.time() - info["newest"] >= MIN_AGE
+
+
+    # ----------------------------------------------------------------------------- movies
+    MARK = re.compile(r"(?i)\b(2160p|1080p|1080|720p|480p|4k|uhd|blu-?ray|web-?dl|web-?rip|webrip|bdrip|dvdrip|bdremux|remux|hdr10?\+?|hdr|dv|x26[45]|h\.?26[45]|hevc|av1|imax|criterion|proper|repack|extended|uncut|directors? cut|dc|hybrid|multi|ita eng|upscaled|10bit|8bit)\b")
+
+
+    def parse_movie(name):
+        f = re.sub(r"^www\.\S+\s+-\s+", "", name)
+        f = re.sub(r"\.(mkv|mp4|avi|m4v|ts|wmv|mov)$", "", f, flags=re.I)
+        f = re.sub(r"[._]+", " ", f) if f.count(" ") < 3 else f.replace("_", " ")
+        m = MARK.search(f)
+        head = f[:m.start()] if m and m.start() > 2 else f
+        yrs = list(re.finditer(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", head))
+        if yrs:
+            y = yrs[-1]
+            year, title = int(y.group()), head[:y.start()]
+        else:
+            paren = re.findall(r"\((19\d\d|20\d\d)\)", f)  # e.g. "Seven Years in Tibet AC3 ... (1997) Group"
+            if paren:
+                year = int(paren[-1])
+                title = re.split(r"(?i)\b(ac3|dts|aac|h26[45]|x26[45]|1080p|720p|2160p|ita|eng)\b|\(", f)[0]
+            else:
+                year, title = None, head
+        return re.sub(r"[\(\[\{]+\s*$", "", title.strip()).strip(" -_.([{"), year
+
+
+    def pick_movie(title, year, res):
+        if not year or not isinstance(res, list):
+            return None
+        nt = norm(title)
+        for r in res:
+            if r.get("year") == year and norm(r["title"]) == nt:
+                return r
+        return None
+
+
+    # ----------------------------------------------------------------------------- tv
+    def parse_series(folder):
+        f = re.sub(r"^www\.\S+\s+-\s+", "", folder).strip()
+        y = re.search(r"[\(\[\. ](19\d\d|20\d\d)[\)\]\. ]|\((19\d\d|20\d\d)-", f + " ")
+        year = int(next(g for g in y.groups() if g)) if y else None
+        t = f.replace(".", " ") if f.count(" ") < 2 else f
+        t = re.sub(r"\((\d{4})(-\d{4})?\)", "", t)
+        t = re.split(r"(?i)\b(s\d{1,2}\b|s\d{1,2}e\d|season\s*\d|\d{3,4}p|x26[45]|bluray|web-?dl|webrip|hdtv|\[|\()", t)[0]
+        t = re.sub(r"(?i)\b(19\d\d|20\d\d)\b\s*$", "", t.strip()).strip(" -_.")
+        return t, year
+
+
+    def pick_series(title, year, res):
+        if not isinstance(res, list):
+            return None
+        nt = norm(title)
+        exact = [r for r in res if norm(r["title"]) == nt or norm(re.sub(r"\(\d{4}\)", "", r["title"])) == nt]
+        if year:
+            ey = [r for r in exact if r.get("year") == year]
+            return ey[0] if ey else None
+        return exact[0] if len(exact) == 1 else None  # no year: only a single exact title is confident
+
+
+    # ----------------------------------------------------------------------------- radarr
+    def radarr_pass():
+        rf = api("radarr", "GET", "/rootfolder")
+        if failed(rf) or not rf:
+            log("radarr unreachable, skipped")
+            return
+        root = rf[0]
+        profiles = api("radarr", "GET", "/qualityprofile")
+        pid = next((p["id"] for p in profiles if p["name"] == "Any"), profiles[0]["id"])
+        managed = {m["tmdbId"]: m for m in api("radarr", "GET", "/movie")}
+        new_ids = []
+
+        def add(look, path):
+            m = dict(look)
+            m.update(qualityProfileId=pid, rootFolderPath=root["path"], path=path, monitored=False, minimumAvailability="released",
+                     tags=[], addOptions={"monitor": "none", "searchForMovie": False})
+            r = api("radarr", "POST", "/movie", m)
+            if failed(r):
+                log(f"movie add failed for {path}: {r['body'][:100]}")
+                return None
+            managed[r["tmdbId"]] = r
+            new_ids.append(r["id"])
+            return r
+
+        # A) unmapped release folders
+        for u in root.get("unmappedFolders", []):
+            name = u["name"]
+            if name in IGNORE or name.startswith("."):
+                continue
+            info = inspect(L(u["path"]))
+            why = None
+            if info["bd"]:
+                why = "Blu-ray disc structure"
+            elif not info["vids"]:
+                why = "no video file"
+            elif len([v for v in info["vids"] if v[1] >= BIG]) > 1:
+                why = "several large videos (collection or multi-part)"
+            elif not settled(info):
+                why = "modified in the last %d min (still copying?)" % (MIN_AGE // 60)
+            if why:
+                log(f"movie folder left alone: '{name[:70]}' - {why}")
+                continue
+            title, year = parse_movie(name)
+            look = pick_movie(title, year, api("radarr", "GET", "/movie/lookup", q={"term": f"{title} {year}" if year else title}))
+            if not look:
+                log(f"movie folder needs a human (no confident match for '{title}' {year}): '{name[:70]}'")
+                continue
+            if look["tmdbId"] in managed:
+                log(f"movie folder is a duplicate of '{managed[look['tmdbId']]['title']}', left alone: '{name[:70]}'")
+                continue
+            log(f"{'WOULD ADOPT' if DRY else 'adopting'} movie folder '{name[:60]}' -> {look['title']} ({look['year']})")
+            if not DRY:
+                fix_perms(L(u["path"]))
+                add(look, u["path"])
+
+        # B) loose video files in the root
+        for f in sorted(os.listdir(L(root["path"]))):
+            p = os.path.join(L(root["path"]), f)
+            if not (os.path.isfile(p) and f.lower().endswith(VID)) or f in IGNORE:
+                continue
+            info = inspect(p)
+            if not settled(info):
+                log(f"loose file left alone (still copying?): '{f[:70]}'")
+                continue
+            title, year = parse_movie(f)
+            look = pick_movie(title, year, api("radarr", "GET", "/movie/lookup", q={"term": f"{title} {year}" if year else title}))
+            if not look:
+                log(f"loose file needs a human (no confident match for '{title}' {year}): '{f[:70]}'")
+                continue
+            have = managed.get(look["tmdbId"])
+            if have and have.get("hasFile"):
+                log(f"loose file is a second copy of '{have['title']}', left alone: '{f[:70]}'")
+                continue
+            folder = (have or look).get("folder") or f"{look['title']} ({look['year']})"
+            dest_dir = os.path.join(L(root["path"]), folder)
+            log(f"{'WOULD SORT' if DRY else 'sorting'} loose file '{f[:60]}' -> {folder}/")
+            if DRY:
+                continue
+            os.makedirs(dest_dir, exist_ok=True)
+            os.chmod(dest_dir, 0o777)
+            stem = os.path.splitext(f)[0]
+            for sib in os.listdir(L(root["path"])):
+                if os.path.splitext(sib)[0] == stem or (sib.startswith(stem + ".") and sib.lower().endswith(SUBS)):
+                    sp = os.path.join(L(root["path"]), sib)
+                    if os.path.isfile(sp) and not os.path.exists(os.path.join(dest_dir, sib)):
+                        os.rename(sp, os.path.join(dest_dir, sib))
+            fix_perms(dest_dir)
+            if have:
+                new_ids.append(have["id"])
+            else:
+                add(look, root["path"].rstrip("/") + "/" + folder)
+
+        if DRY:
+            return
+        # C) picked up + rename: new adoptions, and any managed movie whose folder gained files
+        for m in list(managed.values()):
+            if m["id"] not in new_ids and m.get("path") and os.path.isdir(L(m["path"])):
+                info = inspect(L(m["path"]))
+                if info["vids"] and not m.get("hasFile") and settled(info):
+                    new_ids.append(m["id"])  # folder has a video Radarr has not linked yet
+        for i in set(new_ids):
+            api("radarr", "POST", "/command", {"name": "RescanMovie", "movieId": i})
+        wait_idle("radarr")
+        todo = []
+        for m in api("radarr", "GET", "/movie"):
+            if not m.get("hasFile"):
+                continue
+            prev = api("radarr", "GET", "/rename", q={"movieId": m["id"]})
+            if isinstance(prev, list) and prev:
+                info = inspect(L(m["path"]))
+                if settled(info):
+                    fix_perms(L(m["path"]))
+                    todo.append(m["id"])
+                else:
+                    log(f"rename of '{m['title']}' deferred (files still changing)")
+        if new_ids:
+            mv = [i for i in set(new_ids)]
+            api("radarr", "PUT", "/movie/editor", {"movieIds": mv, "rootFolderPath": root["path"], "moveFiles": True})
+            wait_idle("radarr")
+        if todo or new_ids:
+            ids = sorted(set(todo) | set(new_ids))
+            api("radarr", "POST", "/command", {"name": "RenameMovie", "movieIds": ids})
+            wait_idle("radarr")
+            log(f"radarr: renamed/sorted {len(ids)} movie(s)")
+
+
+    # ----------------------------------------------------------------------------- sonarr
+    def sonarr_pass():
+        rf = api("sonarr", "GET", "/rootfolder")
+        if failed(rf) or not rf:
+            log("sonarr unreachable, skipped")
+            return
+        root = rf[0]
+        profiles = api("sonarr", "GET", "/qualityprofile")
+        pid = next((p["id"] for p in profiles if p["name"] == "Any"), profiles[0]["id"])
+        managed = {s["tvdbId"]: s for s in api("sonarr", "GET", "/series")}
+        new_ids = []
+        for u in root.get("unmappedFolders", []):
+            name = u["name"]
+            if name in IGNORE or name.startswith("."):
+                continue
+            info = inspect(L(u["path"]))
+            why = "Blu-ray disc structure" if info["bd"] else "no video file" if not info["vids"] else \
+                ("modified in the last %d min (still copying?)" % (MIN_AGE // 60)) if not settled(info) else None
+            if why:
+                log(f"show folder left alone: '{name[:70]}' - {why}")
+                continue
+            title, year = parse_series(name)
+            look = pick_series(title, year, api("sonarr", "GET", "/series/lookup", q={"term": f"{title} {year}" if year else title}))
+            if not look:
+                log(f"show folder needs a human (no confident match for '{title}' {year}): '{name[:70]}'")
+                continue
+            if look["tvdbId"] in managed:
+                log(f"show folder is a duplicate of '{managed[look['tvdbId']]['title']}', left alone: '{name[:70]}'")
+                continue
+            log(f"{'WOULD ADOPT' if DRY else 'adopting'} show folder '{name[:60]}' -> {look['title']} ({look.get('year')})")
+            if DRY:
+                continue
+            fix_perms(L(u["path"]))
+            s = dict(look)
+            s.update(qualityProfileId=pid, rootFolderPath=root["path"], path=u["path"], monitored=False, seasonFolder=True, tags=[],
+                     addOptions={"monitor": "existing", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False})
+            r = api("sonarr", "POST", "/series", s)
+            if failed(r):
+                log(f"series add failed for {name[:50]}: {r['body'][:100]}")
+            else:
+                managed[r["tvdbId"]] = r
+                new_ids.append(r["id"])
+        # loose episode files in the root are not guessed at
+        for f in sorted(os.listdir(L(root["path"]))):
+            if os.path.isfile(os.path.join(L(root["path"]), f)) and f.lower().endswith(VID):
+                log(f"loose episode file in the TV root needs a human (put it in its show's folder): '{f[:70]}'")
+        if DRY:
+            return
+        ids = [s["id"] for s in managed.values()]
+        for i in ids:  # pick up files added to folders Sonarr already manages
+            api("sonarr", "POST", "/command", {"name": "RescanSeries", "seriesId": i})
+        wait_idle("sonarr")
+        if new_ids:
+            api("sonarr", "PUT", "/series/editor", {"seriesIds": new_ids, "rootFolderPath": root["path"], "moveFiles": True})
+            wait_idle("sonarr")
+        todo = []
+        for s in api("sonarr", "GET", "/series"):
+            prev = api("sonarr", "GET", "/rename", q={"seriesId": s["id"]})
+            if isinstance(prev, list) and prev:
+                info = inspect(L(s["path"]))
+                if settled(info):
+                    fix_perms(L(s["path"]))
+                    todo.append(s["id"])
+                else:
+                    log(f"rename of '{s['title']}' deferred (files still changing)")
+        if todo:
+            api("sonarr", "POST", "/command", {"name": "RenameSeries", "seriesIds": todo})
+            wait_idle("sonarr")
+            log(f"sonarr: renamed/sorted files in {len(todo)} series")
+
+
+    if __name__ == "__main__":
+        log("start" + (" (dry run)" if DRY else ""))
+        for fn in (sonarr_pass, radarr_pass):
+            try:
+                fn()
+            except Exception as e:  # never let one arr's problem stop the other or the linker loop
+                log(f"{fn.__name__} failed: {type(e).__name__}: {e}")
+        log("done")
+
